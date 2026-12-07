@@ -16,21 +16,11 @@ import {
   getYearSummary,
   lastCompleteYear,
 } from '@/lib/data';
-import { fmtDateRo, fmtDec, fmtInt, fmtZile } from '@/lib/format';
+import { deFor, fmtDateRo, fmtDateTimeRo, fmtDec, fmtInt, fmtZile } from '@/lib/format';
+import { getSectorLive, type SectorLive } from '@/lib/sector-live';
+import { faqJsonLd, JsonLd } from '@/lib/seo';
 
 export const dynamic = 'error';
-
-// Absolute: the layout's `%s | Fără Apă Caldă` template does not apply within
-// the same route segment, so the brand suffix is written out here (59 chars).
-// Leads with "Apă caldă București" for the city-wide queries ("apa calda",
-// "apa calda bucuresti"). "harta" queries are intentionally left to /harta
-// (Site Brief v4); / only links there.
-export const metadata: Metadata = {
-  title: { absolute: 'Apă caldă București: întreruperi pe străzi | Fără Apă Caldă' },
-  description:
-    'Câte zile pe an stă strada ta fără apă caldă? Istoricul întreruperilor din București din 2021, din anunțurile publice Termoenergetica. Actualizat zilnic.',
-  alternates: { canonical: '/' },
-};
 
 // Example streets shown as hero chips — real slugs verified present in the bundle.
 const HERO_CHIPS: { slug: string; name: string }[] = [
@@ -41,6 +31,142 @@ const HERO_CHIPS: { slug: string; name: string }[] = [
 ];
 
 const SECTOR_IDS = [1, 2, 3, 4, 5, 6];
+
+/** Per-sector live view plus the city-wide rollup, computed once per render. */
+interface CityLive {
+  bySector: { id: number; live: SectorLive }[];
+  /** Ongoing episode count across all sectors. */
+  n: number;
+  avarii: number;
+  programate: number;
+  /** Sectors with at least one ongoing episode, ascending. */
+  affectedSectors: number[];
+  /** Announced restore terms across all ongoing announcements, sorted. */
+  restoreTerms: string[];
+}
+
+function getCityLive(lcy: number): CityLive {
+  const bySector = SECTOR_IDS.map((id) => ({ id, live: getSectorLive(id, lcy) }));
+  const ongoing = bySector.flatMap(({ live }) => live.ongoing);
+  return {
+    bySector,
+    n: ongoing.length,
+    avarii: ongoing.filter((o) => o.cause_class === 'avarie').length,
+    programate: ongoing.filter((o) => o.cause_class === 'programat').length,
+    affectedSectors: bySector.filter((s) => s.live.ongoing.length > 0).map((s) => s.id),
+    restoreTerms: bySector
+      .flatMap(({ live }) => live.groups.map((g) => g.remediere_last))
+      .filter((t): t is string => t !== null)
+      .sort(),
+  };
+}
+
+/** "o întrerupere" / "3 întreruperi" / "21 de întreruperi". */
+function fmtIntreruperi(n: number): string {
+  if (n === 1) return 'o întrerupere';
+  if (n >= 20) return `${fmtInt(n)} de întreruperi`;
+  return `${n} întreruperi`;
+}
+
+/** "în Sectorul 4" / "în sectoarele 2, 3 și 6". */
+function fmtSectorList(ids: number[]): string {
+  if (ids.length === 1) return `în Sectorul ${ids[0]}`;
+  return `în sectoarele ${ids.slice(0, -1).join(', ')} și ${ids[ids.length - 1]}`;
+}
+
+/**
+ * First sentence of the status block and of FAQ #1 — dated city-wide status.
+ * Cause wording mirrors app/sector/[id]/page.tsx: planned or unclassified
+ * episodes are never called "avarie".
+ */
+function cityStatusSentence(c: CityLive, dataThrough: string): string {
+  const date = fmtDateRo(dataThrough);
+  if (c.n === 0) {
+    return `La ${date} nu era anunțată nicio întrerupere de apă caldă în curs în București, în anunțurile publice Termoenergetica.`;
+  }
+  const verb = c.n === 1 ? 'era anunțată' : 'erau anunțate';
+  let detail = '';
+  if (c.n === 1) {
+    detail =
+      c.avarii === 1
+        ? ' (avarie)'
+        : c.programate === 1
+          ? ' (oprire programată)'
+          : ' (cauză neprecizată în anunț)';
+  } else if (c.avarii === c.n) {
+    detail = ', toate din avarii';
+  } else if (c.avarii === 0) {
+    detail = c.programate === c.n ? ', toate opriri programate' : ', niciuna anunțată ca avarie';
+  } else {
+    detail = `, dintre care ${c.avarii} din avarii`;
+  }
+  return `La ${date}, în București ${verb} ${fmtIntreruperi(c.n)} de apă caldă în curs${detail}, ${fmtSectorList(c.affectedSectors)}.`;
+}
+
+/**
+ * Only the restoration term Termoenergetica announced — an operator estimate,
+ * never a forecast of our own. Empty string when nothing is ongoing (the
+ * status sentence already covers that case).
+ */
+function cityRestoreSentence(c: CityLive): string {
+  if (c.n === 0) return '';
+  if (c.restoreTerms.length === 0) {
+    return 'Anunțurile în curs nu precizau un termen de restabilire; doar Termoenergetica anunță când revine apa caldă.';
+  }
+  const first = c.restoreTerms[0];
+  const last = c.restoreTerms[c.restoreTerms.length - 1];
+  const when =
+    first === last
+      ? fmtDateTimeRo(last)
+      : `între ${fmtDateTimeRo(first)} și ${fmtDateTimeRo(last)}, în funcție de punctul termic`;
+  return `Termenul de restabilire anunțat de Termoenergetica era ${when}. E o estimare a operatorului, nu o garanție.`;
+}
+
+/** Short status for the meta description, same cause wording as the body. */
+function cityMetaStatus(c: CityLive): string {
+  if (c.n === 0) return 'nicio întrerupere anunțată în curs';
+  if (c.n === 1) {
+    if (c.avarii === 1) return 'o avarie în curs';
+    return c.programate === 1
+      ? 'o oprire programată în curs'
+      : 'o întrerupere în curs, cauză neprecizată în anunț';
+  }
+  if (c.avarii === c.n) return `${fmtIntreruperi(c.n)} în curs, toate din avarii`;
+  if (c.avarii === 0) {
+    return c.programate === c.n
+      ? `${fmtIntreruperi(c.n)} în curs, toate opriri programate`
+      : `${fmtIntreruperi(c.n)} în curs, niciuna anunțată ca avarie`;
+  }
+  return `${fmtIntreruperi(c.n)} în curs, dintre care ${c.avarii} din avarii`;
+}
+
+// Title stays absolute: the layout's `%s | Fără Apă Caldă` template does not
+// apply within the same route segment, so the brand suffix is written out here
+// (59 chars). Leads with "Apă caldă București" for the city-wide queries
+// ("apa calda", "apa calda bucuresti"). "harta" queries are intentionally left
+// to /harta (Site Brief v4); / only links there.
+// The description answers the query with the dated status from the last
+// nightly build (data_through) — the same proven pattern as the sector pages —
+// then falls back through shorter candidates to fit 160 chars.
+export async function generateMetadata(): Promise<Metadata> {
+  const meta = getMeta();
+  const city = getCityLive(lastCompleteYear());
+  const date = fmtDateRo(meta.data_through);
+  const lead = `Apă caldă în București, la ${date}: ${cityMetaStatus(city)}`;
+  const candidates = [
+    `${lead}. Câte zile pe an stă strada ta fără apă caldă? Istoric din 2021, din anunțurile Termoenergetica.`,
+    `${lead}. Câte zile pe an stă strada ta fără apă caldă? Istoric din 2021.`,
+    `${lead}. Istoricul pe străzi, din anunțurile Termoenergetica.`,
+    `${lead}. Actualizat zilnic.`,
+  ];
+  const description =
+    candidates.find((c) => [...c].length <= 160) ?? candidates[candidates.length - 1];
+  return {
+    title: { absolute: 'Apă caldă București: întreruperi pe străzi | Fără Apă Caldă' },
+    description,
+    alternates: { canonical: '/' },
+  };
+}
 
 export default function HomePage() {
   const meta = getMeta();
@@ -75,6 +201,58 @@ export default function HomePage() {
   const totalEpisodes = getCitySummary().reduce((acc, s) => acc + s.episodes, 0);
   const sharePct = Math.round(summary.share_universe_hit_pct);
 
+  const city = getCityLive(lcy);
+  const status = cityStatusSentence(city, meta.data_through);
+  const restore = cityRestoreSentence(city);
+
+  // FAQ answers are plain strings so the FAQPage JSON-LD matches the visible
+  // text exactly; links live outside the answers (same rule as the sector pages).
+  const faq: { question: string; answer: string }[] = [
+    {
+      question: 'De ce nu am apă caldă în București?',
+      answer:
+        `${status} Apa caldă vine de la punctul termic care deservește blocul, așa că o avarie ` +
+        `locală îți poate opri apa chiar dacă restul orașului nu e afectat. Caută strada ta pe ` +
+        `site ca să vezi punctul termic care o deservește, avariile în curs și istoricul lui complet.`,
+    },
+    {
+      question: 'Când se dă drumul la apa caldă în București?',
+      answer:
+        (city.n > 0
+          ? `Doar Termoenergetica anunță când se dă drumul la apa caldă. ${restore}`
+          : `Doar Termoenergetica anunță când se dă drumul la apa caldă, iar la ${fmtDateRo(meta.data_through)} nu era anunțată nicio întrerupere în curs, deci nici vreun termen de restabilire.`) +
+        ` Termenul fiecărui anunț apare pe pagina sectorului și pe pagina punctului termic afectat.`,
+    },
+    {
+      question: 'Câte zile pe an stă Bucureștiul fără apă caldă?',
+      answer:
+        `În ${lcy}, punctul termic median din București a avut ${fmtZile(summary.median_pt_days)} ` +
+        `cu opriri de apă caldă, iar ${sharePct}% din cele ${fmtInt(meta.universe_size)} ` +
+        `${deFor(meta.universe_size)}puncte termice au fost afectate cel puțin o dată. Din decembrie ` +
+        `2021 au fost reconstruite ${fmtInt(totalEpisodes)} ${deFor(totalEpisodes)}episoade de ` +
+        `întreruperi, din anunțurile publice Termoenergetica.`,
+    },
+    {
+      question: 'Unde anunță Termoenergetica avariile și opririle de apă caldă?',
+      answer:
+        `Termoenergetica, compania municipală care a preluat în 2019 activitatea RADET, publică ` +
+        `avariile și opririle pe pagina de funcționare a sistemului de termoficare de pe cmteb.ro, ` +
+        `pe sectoare: punctele termice afectate, cauza și termenul estimat de restabilire. ` +
+        `Fără Apă Caldă arhivează aceste anunțuri o dată pe noapte și le arată pe paginile de ` +
+        `sector. Proiectul este independent, nu este afiliat cu Termoenergetica și nu știe mai ` +
+        `mult decât ce a anunțat compania.`,
+    },
+    {
+      question: 'Apa călduță sau cu presiune mică se numără ca oprire?',
+      answer:
+        `Nu. Termoenergetica anunță separat opririle de apă caldă și deficiențele — presiune sau ` +
+        `temperatură scăzută. Indicatorul principal al site-ului numără doar zilele de oprire: în ` +
+        `${lcy}, punctele termice din București au adunat ${fmtZile(cityHeadlineDays)} de oprire ` +
+        `și, pe lângă ele, ${fmtZile(cityDeficientaDays)} cu presiune sau temperatură scăzută, ` +
+        `numărate separat.`,
+    },
+  ];
+
   return (
     <main className="mx-auto max-w-4xl px-4">
       {/* ===== search-first hero ===== */}
@@ -95,6 +273,66 @@ export default function HomePage() {
           ))}
         </div>
       </header>
+
+      {/* ===== Answer-first: dated city-wide status =====
+          The one thing most "apa calda bucuresti" searchers want first: is the
+          hot water off right now, and when does it come back. Same dated-status
+          pattern as the sector pages; the prose stays quotable, the numeric
+          table below it is data-nosnippet. */}
+      <section className="section border-t border-hairline py-10">
+        <h2 className="font-display text-2xl font-bold">
+          Este oprită apa caldă azi în București?
+        </h2>
+        <p className="mt-3 max-w-2xl leading-relaxed">
+          {status}
+          {restore !== '' ? ` ${restore}` : ''} Detaliile fiecărei întreruperi — punctele termice
+          afectate, cauza și termenul anunțat — sunt pe pagina sectorului.
+        </p>
+        <div className="overflow-x-auto" data-nosnippet="">
+          <table className="mt-4 w-full max-w-2xl border-collapse text-sm tnum">
+            <thead>
+              <tr className="hairline-b text-left text-xs text-ink-soft">
+                <th scope="col" className="py-1.5 pr-3 font-normal">Sector</th>
+                <th scope="col" className="py-1.5 pr-3 text-right font-normal">Întreruperi în curs</th>
+                <th scope="col" className="py-1.5 pr-3 text-right font-normal">din care avarii</th>
+                <th scope="col" className="py-1.5 text-right font-normal">
+                  Puncte termice afectate, ultimele 30 de zile
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {city.bySector.map(({ id, live }) => (
+                <tr key={id} className="hairline-b">
+                  <td className="py-1.5 pr-3 font-sans">
+                    <Link href={`/sector/${id}`} className="underline">
+                      Sector {id}
+                    </Link>
+                  </td>
+                  <td className="py-1.5 pr-3 text-right">{fmtInt(live.ongoing.length)}</td>
+                  <td className="py-1.5 pr-3 text-right">
+                    {fmtInt(live.ongoing.filter((o) => o.cause_class === 'avarie').length)}
+                  </td>
+                  <td className="py-1.5 text-right">
+                    {fmtInt(live.ptsHit30d)} din {fmtInt(live.ptsTotal)}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <p className="mt-3 max-w-2xl text-xs text-ink-soft">
+          Actualizat o dată pe noapte din anunțurile publice Termoenergetica. O avarie apărută azi
+          poate intra pe listă abia la următoarea actualizare; anunțul original e pe{' '}
+          <a
+            href="https://www.cmteb.ro/functionare_sistem_termoficare.php"
+            className="underline"
+            rel="nofollow"
+          >
+            pagina de funcționare a termoficării
+          </a>
+          .
+        </p>
+      </section>
 
       {/* ===== Apă caldă în București: indexable intro =====
           Deliberately NOT data-nosnippet and deliberately number-free: the
@@ -352,6 +590,22 @@ export default function HomePage() {
           </Link>
         </p>
       </section>
+
+      <section className="mt-12 border-t border-hairline pt-6">
+        <h2 className="font-display text-2xl font-bold">
+          Întrebări frecvente despre apa caldă în București
+        </h2>
+        <div className="mt-4 max-w-2xl space-y-6">
+          {faq.map((item) => (
+            <div key={item.question}>
+              <h3 className="font-display text-lg font-bold">{item.question}</h3>
+              <p className="mt-2 text-sm leading-relaxed">{item.answer}</p>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      <JsonLd data={faqJsonLd(faq)} />
     </main>
   );
 }
