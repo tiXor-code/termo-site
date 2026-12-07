@@ -95,7 +95,7 @@
   "related": [
     { "label": "Apă caldă în București: opriri, avarii și istoric", "href": "/ghid/apa-calda" },
     { "label": "Caută strada ta: istoricul întreruperilor", "href": "/" },
-    { "label": "Apă caldă Sectorul 3: avarii azi și istoric", "href": "/sector/3" },
+    { "label": "Avarii azi în București: toate întreruperile în curs", "href": "/avarii" },
     { "label": "Harta punctelor termice", "href": "/harta" },
     { "label": "Metodologie: ce numărăm și ce nu", "href": "/metodologie" },
     { "label": "Despre proiect", "href": "/despre" }

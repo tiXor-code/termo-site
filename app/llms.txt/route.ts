@@ -34,6 +34,7 @@ export async function GET() {
     "",
     "## Pagini principale",
     "",
+    `- [Avarii azi](${siteUrl("/avarii")}): întreruperile de apă caldă în curs în tot Bucureștiul, grupate pe anunț și pe sector`,
     `- [Clasamente](${siteUrl(`/clasament/puncte-termice/${lcy}`)}): puncte termice, străzi și sectoare, pe ani`,
     `- [Acasă + căutare](${siteUrl("/")}): caută orice stradă sau punct termic`,
     `- [Hartă](${siteUrl("/harta")}): toate punctele termice, colorate după zilele cu întreruperi`,
