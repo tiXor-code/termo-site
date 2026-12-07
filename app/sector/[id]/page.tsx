@@ -550,6 +550,11 @@ export default async function SectorPage({ params }: { params: Promise<{ id: str
               {i < arr.length - 1 ? ' · ' : ''}
             </span>
           ))}
+          {' '}· toate întreruperile în curs din oraș, pe o singură pagină:{' '}
+          <Link href="/avarii" className="underline">
+            Avarii azi în București
+          </Link>
+          .
         </p>
       </section>
 
